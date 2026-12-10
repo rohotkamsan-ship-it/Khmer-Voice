@@ -1,0 +1,63 @@
+from typing import Literal
+
+import edge_tts
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel, Field
+
+app = FastAPI(title="Khmer Voice", version="1.0.0")
+
+VOICES = ["km-KH-SreymomNeural", "km-KH-PisethNeural"]
+DEFAULT_TEXT = "សួស្តី! សូមស្វាគមន៍មកកាន់សេវាបង្កើតសំឡេងខ្មែរ។"
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+    voice: Literal["km-KH-SreymomNeural", "km-KH-PisethNeural"] = VOICES[0]
+
+
+@app.get("/", response_class=HTMLResponse)
+async def home() -> str:
+    return """<!doctype html>
+<html lang="km"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Khmer Voice</title>
+<body style="font:16px system-ui;max-width:680px;margin:12vh auto;padding:0 24px;color:#1d2939">
+<h1>Khmer Voice service is running</h1>
+<p>សេវាបង្កើតសំឡេងខ្មែរកំពុងដំណើរការ។</p>
+<p>Use <code>/ping</code> to check available voices, or <code>/test</code> to hear a sample.</p>
+<audio controls src="/test"></audio>
+</body></html>"""
+
+
+@app.get("/ping")
+async def ping() -> dict[str, object]:
+    return {"ok": True, "voices": VOICES}
+
+
+async def synthesize(text: str, voice: str) -> bytes:
+    try:
+        communicator = edge_tts.Communicate(text, voice)
+        chunks = []
+        async for chunk in communicator.stream():
+            if chunk["type"] == "audio":
+                chunks.append(chunk["data"])
+        audio = b"".join(chunks)
+        if not audio:
+            raise RuntimeError("The speech provider returned no audio")
+        return audio
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Speech synthesis failed. Try again later.") from exc
+
+
+@app.get("/test")
+async def test(
+    voice: Literal["km-KH-SreymomNeural", "km-KH-PisethNeural"] = Query(VOICES[0]),
+) -> Response:
+    audio = await synthesize(DEFAULT_TEXT, voice)
+    return Response(audio, media_type="audio/mpeg", headers={"Content-Disposition": 'inline; filename="khmer-voice-test.mp3"'})
+
+
+@app.post("/speak")
+async def speak(request: SpeakRequest) -> Response:
+    audio = await synthesize(request.text.strip(), request.voice)
+    return Response(audio, media_type="audio/mpeg", headers={"Content-Disposition": 'inline; filename="khmer-voice.mp3"'})
