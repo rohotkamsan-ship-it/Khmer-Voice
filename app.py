@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from typing import Literal
 
 import edge_tts
@@ -5,10 +7,12 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="Khmer Voice", version="1.0.0")
+app = FastAPI(title="Khmer Voice", version="1.1.0")
+logger = logging.getLogger("uvicorn.error")
 
 VOICES = ["km-KH-SreymomNeural", "km-KH-PisethNeural"]
 DEFAULT_TEXT = "សួស្តី! សូមស្វាគមន៍មកកាន់សេវាបង្កើតសំឡេងខ្មែរ។"
+SYNTHESIS_ATTEMPTS = 3
 
 
 class SpeakRequest(BaseModel):
@@ -35,18 +39,34 @@ async def ping() -> dict[str, object]:
 
 
 async def synthesize(text: str, voice: str) -> bytes:
-    try:
-        communicator = edge_tts.Communicate(text, voice)
-        chunks = []
-        async for chunk in communicator.stream():
-            if chunk["type"] == "audio":
-                chunks.append(chunk["data"])
-        audio = b"".join(chunks)
-        if not audio:
-            raise RuntimeError("The speech provider returned no audio")
-        return audio
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="Speech synthesis failed. Try again later.") from exc
+    for attempt in range(1, SYNTHESIS_ATTEMPTS + 1):
+        try:
+            communicator = edge_tts.Communicate(text, voice)
+            chunks = []
+            async for chunk in communicator.stream():
+                if chunk["type"] == "audio":
+                    chunks.append(chunk["data"])
+            audio = b"".join(chunks)
+            if not audio:
+                raise RuntimeError("The speech provider returned no audio")
+            return audio
+        except Exception as exc:
+            if attempt < SYNTHESIS_ATTEMPTS:
+                delay = 1.5 * (2 ** (attempt - 1))
+                logger.warning(
+                    "Edge TTS attempt %s/%s failed for %s: %s; retrying in %.1fs",
+                    attempt, SYNTHESIS_ATTEMPTS, voice, exc, delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            logger.exception(
+                "Edge TTS failed for %s after %s attempts",
+                voice, SYNTHESIS_ATTEMPTS,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Speech synthesis failed. Try again later.",
+            ) from exc
 
 
 @app.get("/test")
