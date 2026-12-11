@@ -1,0 +1,4 @@
+fastapi
+uvicorn[standard]
+faster-whisper>=1.1.0,<2
+python-multipart
