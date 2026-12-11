@@ -118,12 +118,8 @@ class TranslateRequest(BaseModel):
     texts: list[str]
 
 
-def translate_batch(texts: list[str]) -> list[str]:
-    params = [
-        ("client", "dict-chrome-ex"),
-        ("sl", "auto"),
-        ("tl", "km"),
-    ]
+def _google_translate_request(texts: list[str]) -> list[str]:
+    params = [("client", "dict-chrome-ex"), ("sl", "auto"), ("tl", "km")]
     params.extend(("q", text) for text in texts)
     url = TRANSLATE_URL + "?" + urllib.parse.urlencode(params)
     request = urllib.request.Request(
@@ -157,6 +153,29 @@ def translate_batch(texts: list[str]) -> list[str]:
             raise HTTPException(status_code=502, detail="Translation service is temporarily unavailable.") from exc
     raise HTTPException(status_code=502, detail="Translation service is temporarily unavailable.")
 
+
+def translate_batch(texts: list[str]) -> list[str]:
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for text in texts:
+        candidate = current + [text]
+        params = [("client", "dict-chrome-ex"), ("sl", "auto"), ("tl", "km")]
+        params.extend(("q", item) for item in candidate)
+        if current and len(TRANSLATE_URL) + 1 + len(urllib.parse.urlencode(params)) > 6500:
+            groups.append(current)
+            current = [text]
+        else:
+            current = candidate
+    if current:
+        groups.append(current)
+
+    translations: list[str] = []
+    for group in groups:
+        params = [("client", "dict-chrome-ex"), ("sl", "auto"), ("tl", "km"), ("q", group[0])]
+        if len(TRANSLATE_URL) + 1 + len(urllib.parse.urlencode(params)) > 6500:
+            raise HTTPException(status_code=413, detail="A subtitle line is too long to translate in one request.")
+        translations.extend(_google_translate_request(group))
+    return translations
 
 @app.post("/translate", dependencies=[Depends(require_key)])
 async def translate(request: TranslateRequest) -> dict[str, object]:
