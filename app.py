@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-app = FastAPI(title="Khmer Voice", version="1.1.0")
+app = FastAPI(title="Khmer Voice", version="1.2.0")
 logger = logging.getLogger("uvicorn.error")
 
 VOICES = ["km-KH-SreymomNeural", "km-KH-PisethNeural"]
@@ -18,6 +18,8 @@ SYNTHESIS_ATTEMPTS = 3
 class SpeakRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     voice: Literal["km-KH-SreymomNeural", "km-KH-PisethNeural"] = VOICES[0]
+    rate: int = Field(default=0, ge=-20, le=20)
+    pitch: int = Field(default=0, ge=-10, le=10)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -38,10 +40,12 @@ async def ping() -> dict[str, object]:
     return {"ok": True, "voices": VOICES}
 
 
-async def synthesize(text: str, voice: str) -> bytes:
+async def synthesize(text: str, voice: str, rate: int = 0, pitch: int = 0) -> bytes:
     for attempt in range(1, SYNTHESIS_ATTEMPTS + 1):
         try:
-            communicator = edge_tts.Communicate(text, voice)
+            communicator = edge_tts.Communicate(
+                text, voice, rate=f"{rate:+d}%", pitch=f"{pitch:+d}Hz"
+            )
             chunks = []
             async for chunk in communicator.stream():
                 if chunk["type"] == "audio":
@@ -79,5 +83,5 @@ async def test(
 
 @app.post("/speak")
 async def speak(request: SpeakRequest) -> Response:
-    audio = await synthesize(request.text.strip(), request.voice)
+    audio = await synthesize(request.text.strip(), request.voice, request.rate, request.pitch)
     return Response(audio, media_type="audio/mpeg", headers={"Content-Disposition": 'inline; filename="khmer-voice.mp3"'})
